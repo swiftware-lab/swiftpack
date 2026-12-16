@@ -602,9 +602,9 @@ I wanted to add a new optimization to the swiftpack I chose Scalar Replacement w
 [Scalar Replacement Code](src\swiftpack\scalar_replacement.py)
 
 Example Before Scalar Replacement
-![alt text](beforeScalar.png)
+![alt text](heat3d_images/beforeScalar.png)
 After Scalar Replacement
-![alt text](afterScalar.png)
+![alt text](heat3d_images/afterScalar.png)
 
 It is a conservative implementation and does not support hoisting outside of current scope such as loops which would be a nice future improvement.
 
