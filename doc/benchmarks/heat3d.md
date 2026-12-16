@@ -14,10 +14,10 @@ For each stencil operation 7 values must be read from memory, 1 written to memor
 Assuming 64bit values.
 **Flops Per Byte = 13 / (8 * 8) = 0.203** 
 Making this operation heavily limited by memory bandwidth on most systems.
-For this reason the size of the array being tested and if it could fit into the CPU cache had a large effect on peformance. 3D arrays that were cubic in shape where each dimension was 64, 128 and 256 elements long were tested. The size of the arrays respectivley in is 2.1MB, 16.8MB and 134.2MB. The computer used for benchmarking had a AMD Ryzen 3600 processor with the following caches L1 384kB, L2 3MB and L3 32MB. There are only 2 L3 cahces shared across 3 cores each. The impact of array size was very significant as expected.
+For this reason, the size of the array being tested and if it could fit into the CPU cache had a large effect on performance. 3D arrays that were cubic in shape where each dimension was 64, 128 and 256 elements long were tested. The size of the arrays if 64bit floats are used is respectively 2.1MB, 16.8MB and 134.2MB. The computer used for benchmarking had a AMD Ryzen 3600 processor with the following caches L1 384kB, L2 3MB and L3 32MB. There are only 2 L3 cache shared across 3 cores each. The impact of array size was very significant as expected.
 
 ## 0 - Niave Baseline
-The niave implementation based on polybench
+The naive implementation based on polybench
 ```python
 def solve_heat_naive_python_0(T, steps, r):
     nx, ny, nz = T.shape
@@ -30,9 +30,12 @@ def solve_heat_naive_python_0(T, steps, r):
         for i in range(1, nx - 1):
             for j in range(1, ny - 1):
                 for k in range(1, nz - 1):
-                    T_next[i, j, k] =  r * (T_curr[i+1, j, k] - 2.0 * T_curr[i, j, k] + T_curr[i-1, j, k]
-                                         + T_curr[i, j+1, k]  - 2.0 * T_curr[i, j, k] + T_curr[i, j-1, k]
-                                         + T_curr[i, j, k+1]  - 2.0 * T_curr[i, j, k] + T_curr[i, j, k-1]) 
+                    T_next[i, j, k] =  r * (T_curr[i+1, j, k] - 2.0 * T_curr[i, j, k] 
+                                         + T_curr[i-1, j, k]
+                                         + T_curr[i, j+1, k]  - 2.0 * T_curr[i, j, k] 
+                                         + T_curr[i, j-1, k]
+                                         + T_curr[i, j, k+1]  - 2.0 * T_curr[i, j, k] 
+                                         + T_curr[i, j, k-1]) 
                                          + T_curr[i, j, k];
 
 
@@ -40,9 +43,12 @@ def solve_heat_naive_python_0(T, steps, r):
         for i in range(1, nx - 1):
             for j in range(1, ny - 1):
                 for k in range(1, nz - 1):
-                    T_curr[i, j, k] =  r * (T_next[i+1, j, k] - 2.0 * T_next[i, j, k] + T_next[i-1, j, k]
-                                         + T_next[i, j+1, k]  - 2.0 * T_next[i, j, k] + T_next[i, j-1, k]
-                                         + T_next[i, j, k+1]  - 2.0 * T_next[i, j, k] + T_next[i, j, k-1]) 
+                    T_curr[i, j, k] =  r * (T_next[i+1, j, k] - 2.0 * T_next[i, j, k] 
+                                         + T_next[i-1, j, k]
+                                         + T_next[i, j+1, k]  - 2.0 * T_next[i, j, k] 
+                                         + T_next[i, j-1, k]
+                                         + T_next[i, j, k+1]  - 2.0 * T_next[i, j, k] 
+                                         + T_next[i, j, k-1]) 
                                          + T_next[i, j, k];
 
     
@@ -50,9 +56,12 @@ def solve_heat_naive_python_0(T, steps, r):
         for i in range(1, nx - 1):
             for j in range(1, ny - 1):
                 for k in range(1, nz - 1):
-                    T_next[i, j, k] =  r * (T_curr[i+1, j, k] - 2.0 * T_curr[i, j, k] + T_curr[i-1, j, k]
-                                        + T_curr[i, j+1, k]  - 2.0 * T_curr[i, j, k] + T_curr[i, j-1, k]
-                                        + T_curr[i, j, k+1]  - 2.0 * T_curr[i, j, k] + T_curr[i, j, k-1]) 
+                    T_next[i, j, k] =  r * (T_curr[i+1, j, k] - 2.0 * T_curr[i, j, k] 
+                                        + T_curr[i-1, j, k]
+                                        + T_curr[i, j+1, k]  - 2.0 * T_curr[i, j, k] 
+                                        + T_curr[i, j-1, k]
+                                        + T_curr[i, j, k+1]  - 2.0 * T_curr[i, j, k] 
+                                        + T_curr[i, j, k-1]) 
                                         + T_curr[i, j, k];
         return T_next
 
@@ -60,7 +69,7 @@ def solve_heat_naive_python_0(T, steps, r):
 ```
 While this seems verbose each set of ijk loops is identical in logic and can be replaced with an inline function to keep the code more concise. The reason for multiple sets of spatial loops is that it avoids moving memory without also operating on it at the same time. Since stencil operations require the whole buffer be updated at the end of each time step it requires two buffers per pass one for reading and one for writing.
 
-Multiplying by the thermal constant **r** at each also helps maximize the number of operations per read.
+Multiplying by the thermal constant **r** at each index update also helps maximize the number of operations per read.
 
 ## 1 - Numba Optimized
 The first major improvement is to move the inner computation into Numba JIT code:
@@ -71,7 +80,7 @@ def solve_heat_numba_1(T, steps, r):
 Algorithm remains the same but very large performance boost.
 
 ## 2 - Reduced operations
-The number of operations could be reduced at each element by acumulating more before subtracting the current element value all together times 6 instead 3 seperate times for x, y and z direction:
+The number of operations could be reduced at each element by accumulating more before subtracting the current element value all together times 6 instead 3 separate times for x, y and z direction:
 ```python
 @njit
  for step in range(steps//2):
@@ -80,14 +89,15 @@ The number of operations could be reduced at each element by acumulating more be
                 for k in range(1, nz - 1):
                     T_next[i, j, k] =  r * (T_curr[i+1, j, k] + T_curr[i-1, j, k]
                                          + T_curr[i, j+1, k]  + T_curr[i, j-1, k]
-                                         + T_curr[i, j, k+1]  + T_curr[i, j, k-1] - 6.0 * T_curr[i, j, k]) + T_curr[i, j, k];
+                                         + T_curr[i, j, k+1]  + T_curr[i, j, k-1] 
+                                         - 6.0 * T_curr[i, j, k]) + T_curr[i, j, k];
 ```
 While this brings down the total FLOPs from 13 to 9 per iteration it results in very little performance gain since the operation is memory bandwidth limited not compute bound. It will however reduce the precision by several bits due to mantissa movement from greater accumulation described by 
 bits_lost = log2(Sum/Diff) + 3
-For this change was not carried forward into further optimizations.
+For these reasons this change was not carried forward into further optimizations.
 
 ## 3 - Fast Math
-Using the fastmath flag on the just in time compiler also did not yeild significant gains due to memory bound nature. The fastmath flag can reduce precision due to reordering of operations like what was done manually in the reduced operations step. Due to the potential loss of precision with no significant speed up change the use of this flag was not carried forward.
+Using the fastmath flag on the just in time compiler also did not yield significant gains due to memory bound nature. The fastmath flag can reduce precision due to reordering of operations like what was done manually in the reduced operations step. Due to the potential loss of precision with no significant speed up the use of this flag was not carried forward.
 
 ## 4 - Copy Buffer
 This case is to measure the cost of swapping the read and write buffers on each pass through the array. Not an optimization but for reference purposes.
@@ -137,8 +147,8 @@ def step_unroll(T_in, T_out, r):
                 k_curr = k_next_next 
                 k_prev = k_next
 ```
-This drastically reduced performance, almost cutting it in half. Using the Godbolt Numba compiler it can be seen that in the original implmentation, outside the innermost k loop the six base pointers are loaded into registers. These pointers are then just incremented in registers as loop increments.  
-However in the unrolled implementation by using k+1 and k+2 multiple derived index expressions tited to non unit step cause numbas range bounds to fail, resulting it adding extra range bound check operations. This also means the address being indexed is no longer a simple function of loop counter so instead of just incrementing a pointer each cycle more complex conditional logic must be added and offsets commputed from scratch each time
+This drastically reduced performance, almost cutting it in half. Using the Godbolt Numba compiler, it can be seen that in the original implementation, outside the innermost k loop the six base pointers are loaded into registers. These pointers are then just incremented in registers as loop increments.  
+However, in the unrolled implementation by using k+1 and k+2 multiple derived index expressions instead causes numbas range bounds to fail, resulting in extra range bound check operations. This also means the address being indexed is no longer a simple function of loop counter so instead of just incrementing a pointer each cycle more complex conditional logic must be added and offsets computed from scratch each time
 
 Original innermost loop assmebly block
 ```asm
@@ -262,24 +272,24 @@ def step_tiled_i(T_in, T_out, r, tile=64):
                     k_prev = k_curr
                     k_curr = k_next
 ```
-Performance gains from tiling were not as significant as hoped for. One large reason for this is the low spatial reuse in the 3D Heat Equation. The overhead the tiling logic adds and the fact that based on performance plots on the roofline model the program was making some good use of the caches to store data even on large arrays already before tiling was added. The 1D tiling has the lowest logic overhead and tiling innermost loop k resulted in breaking up memory fetching operations which greatly reduced peformance. 1D and 2D tilling resulted in very similair performance differences which can be explained by increase in logic overhead with just 1D performing the best.
+Performance gains from tiling were not as significant as hoped for. One large reason for this is the low spatial reuse in the 3D Heat Equation. The overhead the tiling logic adds and the fact that based on performance plots on the roofline model the program was making some good use of the caches to store data even on large arrays already before tiling was added. The 1D tiling has the lowest logic overhead and tiling innermost loop k resulted in breaking up memory fetching operations which greatly reduced performance. 1D and 2D tilling resulted in very similar performance differences which can be explained by increase in logic overhead with just 1D performing the best.
 
 ## 20 & 21 - Loop Exchange
 The loop order of ijk was already the optimum based on the way the 3d matrix was constructed.
 ```python
 T_init = np.zeros((Nx, Ny, Nz), data_type)
 ```
-By default NumPy stores arrays in C-contiguous (row-major) order.
+By default, NumPy stores arrays in C-contiguous (row-major) order.
 Z indexes will be located next to each other in memory and X indexes will be farthest apart.
 So optimum loop order is for z to be innermost loop and x to be outer most. 
 This was demonstrated by how moving z (k) indexing to an outer loop drastically dropped performance.
-Furthermore swapping y to the outermost loop and x to the middle decreased performance.
+Furthermore, swapping y to the outermost loop and x to the middle decreased performance.
 
 ## 22 thru 24 - Parallel
-Making the spatial i, j and k loops parallel increased performance a great deal when the operation was performed on arrays small enough to fit into caches. On much larger arrays the perofrmance gain was negliable. Making inner loops j and k offered relativly little performance gains over just making i parallel which is not suprising given increased overhead for reducing returns as units of work made parallel become smaller.
+Making the spatial i, j and k loops parallel increased performance a great deal when the operation was performed on arrays small enough to fit into caches. On much larger arrays the perofrmance gain was negliable. Making inner loops j and k parallel offered relativly little performance gains over just making i parallel which is not suprising given increased overhead for reducing returns as units of work made parallel become smaller.
 
 ## 25 Parallel Tiling
-Combining parallelization of outer loop i and tiling was benchmarked and did not show any promise peforming both worse then just tiling or paralization. This makes sense since breaking up the amount of work being made parallel into small pieces reduces the return for added overhead and tilling did not provide significant gains to performance.
+Combining parallelization of outer loop i and tiling was benchmarked and did not show much promise. Performing both worse then just tiling or parallel i. This makes sense since breaking up the amount of work being made parallel into small pieces reduces the return for added overhead and tilling did not provide significant gains to performance.
 
 ## 26 Vectorized
 Tried using NumPy universal functions on array slices to see if it would improve performance 
@@ -323,7 +333,7 @@ def solve_heat_numba_vectorized_11(T, steps, r):
 
     return T_curr
 ```
-This code pefromed poorly compared to numba niave case. The use of universal numpy functions on whole array slices is fast in terms of the fact that is is does using compiled C loops but slow because each operation done this what executes on its on as a seperate pass over memory and allocates a temporary output array for each intermediate step. Since this is already such a memory bandwidth limited operation it is easy to see why this would wipe out peformance.
+This code performed poorly compared to numba naive case. The use of universal numpy functions on whole array slices is fast since it does use compiled C loops but slow because each operation done this way executes on its on as a seperate pass over memory and allocates a temporary output array for each intermediate step. Since this is already such a memory bandwidth limited operation it is easy to see why this would wipe out performance.
 
 ## 27 Temporal Tiling
 There is a technique known as temporal tiling where multiple time steps are calculated on a smaller section of total array. In theory this makes it easier to store data in cache but has the following issues.
@@ -332,7 +342,7 @@ There is a technique known as temporal tiling where multiple time steps are calc
 - Results in areas of inaccuracy around edges of chunks.
 - More time steps done per chunk results in need for larger halo and larger calculation inaccuracies due to chunk borders.
 
-Temporal tiling of two steps in time was done and resulted in worse peformance than niave numba case.
+Temporal tiling of two steps in time was done and resulted in worse performance than naive numba case.
 I did not explore this optimization more deeply after even simplest implementation resulted in poor results in both execution speed and precision.
 
 ## 29 - Numba Stencil Kernel
@@ -365,10 +375,10 @@ def solve_heat_numba_stencil(T, steps, r):
 
     return T_curr
 ```
-Implementation is very straight forward and performance is was generally very close to niave numba implementation.
+Implementation is very straight forward and performance was generally close to niave numba implementation.
 
 ## 30 - SciPy Laplacian
-SciPy implements a laplacian function as part of ndimage that can be used to implement the Heat Equation in 3D. It slower than the Numba Niave implementation for a few reasons. The first being that multiplication by the thermal coefficant must be done as a seperate dot product operation at the end of each step. The other being that this implementation runs a generic laplace over each axis and accumulates the result at the end resulting in 3 seperate passes through memory. The Scipay implementation also supports more complex boundary condition padding options such as mirror, reflect, wrap or be constant at the boundaries. Unfortunaley Sci Py does not implement a laplacian that works across a 3D array in one pass.
+SciPy implements a Laplacian function as part of ndimage that can be used to implement the Heat Equation in 3D. It slower than the Numba Naive implementation for a few reasons. The first being that multiplication by the thermal coefficient must be done as a separate dot product operation at the end of each step. The other being that this implementation runs a generic laplace over each axis and accumulates the result at the end resulting in 3 separate passes through memory. The SciPy implementation also supports more complex boundary condition padding options such as mirror, reflect, wrap or be constant at the boundaries. Unfortunately Sci Py does not implement a Laplacian that works across a 3D array in one pass.
 ```python
 def solve_heat_scipy(T, steps, r):
     T_curr = T.copy()
@@ -381,8 +391,8 @@ def solve_heat_scipy(T, steps, r):
     return T_curr
 ```
 ## 31 - Py PDE
-Py PDE is a general partial differential equation solver for python. I wanted to see if it would return better results than the Sci Py ndimage Laplacian implementation. The peformance was about twice as good as the Sci Py implementation on large arrays but still much slower than niave numba.
-Unlike the Sci Py implementation it performs all the operations in 1 fused pass like the custom niave implmentation reducing memory overhead. However, it also has native python wrappers and boundary condition logic that run after each time step slowing it down. This explains why it was the only implementation that appeared to increase in computational performance as the grid got larger since the native python wrapper logic became less significant as the amount of computation performed by heat 3D kernel grew.
+Py PDE is a general partial differential equation solver for python. I wanted to see if it would return better results than the Sci Py ndimage Laplacian implementation. The performance was about twice as good as the Sci Py implementation on large arrays but still much slower than naive numba.
+Unlike the Sci Py implementation it performs all the operations in 1 fused pass like the custom naive implementation reducing memory overhead. However, it also has native python wrappers and boundary condition logic that run after each time step slowing it down. This explains why it was the only implementation that appeared to increase in computational performance as the grid got larger since the native python wrapper logic became less significant as the amount of computation performed by heat 3D kernel grew.
 
 ```python
 class ExplicitHeat3D(PDEBase):
@@ -397,15 +407,12 @@ class ExplicitHeat3D(PDEBase):
 def solve_heat_pypde(T_init, steps, r):
     nx, ny, nz = T_init.shape
     
-    # 1. Define 3D Cartesian grid with unit spacing (dx = dy = dz = 1.0)
     grid = CartesianGrid([[0, nx], [0, ny], [0, nz]], [nx, ny, nz], periodic=False)
     state = ScalarField(grid, data=T_init.copy())
     
-    # 2. Initialize PDE with Dirichlet boundary condition (T = 0)
     eq = ExplicitHeat3D(r=r, bc={"value": 0.0})
     
-    # 3. Use solver="euler" for fixed time-step Forward Euler (dt = 1.0)
-    # Also disable the progress bar (tracker=None) so it doesn't slow down benchmarks
+    # Disable the progress bar (tracker=None) so it doesn't slow down benchmarks
     result = eq.solve(
         state, 
         t_range=steps, 
@@ -418,7 +425,7 @@ def solve_heat_pypde(T_init, steps, r):
 ```
 
 ## GPU Implementation
-I was curious how much of a performance boost I could acheive running Heat 3D on a GPU after hitting challenges due to the memory bound nature of the operation when running on the CPU. I created a small demo using the taichi python library since it supported AMD graphics cards which was what was avaiable for testing.
+I was curious how much of a performance boost I could achieve running Heat 3D on a GPU after hitting challenges due to the memory bound nature of the operation when running on the CPU. I created a small demo using the taichi python library since it supported AMD graphics cards which was what was available for testing.
 
 ```python
 @ti.kernel
@@ -445,7 +452,7 @@ def solve_heat_taichi(T_host, steps, r):
         
     return curr.to_numpy()
 ```
-This implementation reached 52.36 GFLOP/s on a 256x256x256 array, while the best achieved in the other benchmarks running on the CPU was 12.11 GFLOP/s a 4.32 times speedup. The computer it ran on had a AMD RX 6600 with peak memory bandwidth calculated to be 224GB/s while the computers CPU RAM bandwidth was calculated at 51GB/s. Meaning the 4.32 times speed up could largely be explained by the GPUs 4.39 times greater memory bandwith. This is intresting because much greater speeds were acheived on the GPU not primarily due to its massively parallel capabilites but because the memory bandwidth was so much higher and appears to still be the limiting factor in performance gains.
+This implementation reached 52.36 GFLOP/s on a 256x256x256 array, while the best achieved in the other benchmarks running on the CPU was 12.11 GFLOP/s a 4.32 times speedup. The computer it ran on had a AMD RX 6600 with peak memory bandwidth calculated to be 224GB/s while the computers CPU RAM bandwidth was calculated at 51GB/s. Meaning the 4.32 times speed up could largely be explained by the GPUs 4.39 times greater memory bandwidth. This is intresting because much greater speeds were achieved on the GPU not primarily due to its massively parallel capabilities but because the memory bandwidth was so much higher and appears to still be the limiting factor in performance gains.
 
 CPU Memory Bandwidth: DDR4 3200 
 3200 * 64 * 2 / 8 = 51.2GB/s
@@ -459,9 +466,9 @@ The overall progression can be summarized as:
 - Correct but slow python implementation
 - JIT compilation to remove interpreter overhead
 - Determining fastmath optimization flag performance boost not worth precision trade off
-- Caching reused array indexs in core loop using scalar replacement
+- Caching reused array indexes in core loop using scalar replacement
 - Measuring loop unrolling to see if gains could be realized
-- Attempting to improve performace via tiling with no significant success
+- Attempting to improve performance via tiling with no significant success
 - Confirming loops were in ideal order for memory access 
 - Parallel outer loops using prange
 - Investigating temporal tiling which proved to not improve performance and greatly reduce precision in this case.
@@ -504,6 +511,42 @@ Benchmarch Output on 256x256x256 Cube:
 | 31_pypde | 1.020 | 21.389 | 181.72x | 2.45x | PASS |
 
 ![alt text](heat3d_images/image-3.png)
+
+Benchmarch Output on 128x128x128 Cube:
+
+| Baseline Implementation           | GFLOP/s    | Time (s)     |Abs Speedup  | Rel Speedup  | Correct  |
+| :---| :---| :---| :---| :---| :--- |
+| 0_python_naive                    |      0.006 |    447.232 |         1.00x |         1.00x | PASS     |
+| 1_numba_niave                     |     11.903 |      0.229 |      1952.66x |      1952.66x | PASS     |
+| 2_numba_reduced_op                |     11.890 |      0.229 |      1950.51x |         1.00x | PASS     |
+| 3_numba_fast_math                 |     12.091 |      0.225 |      1983.47x |         1.02x | PASS     |
+| 4_copy_buffer                     |      4.328 |      0.630 |       709.96x |         0.36x | PASS     |
+| 5_numba_cached                    |     12.040 |      0.226 |      1975.16x |         2.78x | PASS     |
+| 6_unrolled                        |      7.029 |      0.388 |      1153.14x |         0.58x | PASS     |
+| 7_numba_tiling_i16                |     11.856 |      0.230 |      1944.96x |         1.69x | PASS     |
+| 8_numba_tiling_i32                |     12.073 |      0.226 |      1980.47x |         1.02x | PASS     |
+| 9_numba_tiling_i64                |     12.061 |      0.226 |      1978.52x |         1.00x | PASS     |
+| 10_numba_tiling_j16               |     12.373 |      0.220 |      2029.69x |         1.03x | PASS     |
+| 11_numba_tiling_j32               |     12.370 |      0.220 |      2029.25x |         1.00x | PASS     |
+| 12_numba_tiling_j64               |     12.268 |      0.222 |      2012.55x |         0.99x | PASS     |
+| 13_numba_tiling_ij16              |     12.240 |      0.223 |      2007.89x |         1.00x | PASS     |
+| 14_numba_tiling_ij32              |     12.184 |      0.224 |      1998.64x |         1.00x | PASS     |
+| 15_numba_tiling_ij64              |     12.281 |      0.222 |      2014.65x |         1.01x | PASS     |
+| 16_numba_tiling_ijk32             |      2.883 |      0.946 |       472.96x |         0.23x | PASS     |
+| 17_numba_tiling_ij16k32           |      2.846 |      0.958 |       466.88x |         0.99x | PASS     |
+| 18_numba_tiling_ij16k64           |      4.624 |      0.590 |       758.62x |         1.62x | PASS     |
+| 19_numba_tiling_ij8k32            |      3.185 |      0.856 |       522.44x |         0.69x | PASS     |
+| 20_loop_change_jki                |      0.426 |      6.401 |        69.87x |         0.13x | PASS     |
+| 21_loop_change_kji                |      0.431 |      6.318 |        70.78x |         1.01x | PASS     |
+| 22_numba_parallel                 |     36.073 |      0.076 |      5917.58x |        83.60x | PASS     |
+| 23_numba_parallel                 |     33.549 |      0.081 |      5503.51x |         0.93x | PASS     |
+| 24_numba_parallel                 |     32.707 |      0.083 |      5365.35x |         0.97x | PASS     |
+| 25_parallel_tiling                |      2.631 |      1.036 |       431.57x |         0.08x | PASS     |
+| 26_vectorized                     |      0.782 |      3.485 |       128.34x |         0.30x | PASS     |
+| 27_temporal_tiling_2_steps        |      4.476 |      0.609 |       734.28x |         5.72x | FAIL     |
+| 29_stencil_kernel                 |     11.201 |      0.243 |      1837.53x |         2.50x | PASS     |
+| 30_sci_py_laplacian               |      0.496 |      5.492 |        81.43x |         0.04x | PASS     |
+| 31_pypde                          |      0.725 |      3.760 |       118.95x |         1.46x | PASS     |
 
 
 Benchmarch Output on 64x64x64 Cube:
@@ -551,3 +594,75 @@ Note: Numbers are obtained from an AMD Ryzen 3600 CPU
 DDR4 3200 RAM
 
 # Automation Using Swiftpack
+Using the @swiftpack decorator provided many of the tested improvements and automated testing of whole search space could be performed based on what was demonstrated in test_matmul_transformer.py.
+
+## Addition of Scalar Replacement
+I wanted to add a new optimization to the swiftpack I chose Scalar Replacement where repeated array reads within an assignment are replaced with a local variable in the hopes that it will be stored in cached and reduce memory bandwidth dependency.
+
+[Scalar Replacement Code](src\swiftpack\scalar_replacement.py)
+
+Example Before Scalar Replacement
+![alt text](beforeScalar.png)
+After Scalar Replacement
+![alt text](afterScalar.png)
+
+It is a conservative implementation and does not support hoisting outside of current scope such as loops which would be a nice future improvement.
+
+## Search Space Results and Comparison
+A total of 120 different combinations using the @swiftpack decorator where searched made up of the following options.
+
+- Tiling i, j, k or none of the loops.
+- Tile sizes of 16, 32 and 64.
+- Making just the outer loop i parallel, the outer loop i and middle loop j parallel, all three loops parallel or none of the loops parallel.
+- Using the swiftpack LVN optimization or not.
+- Using scalar replacement or not.
+
+Changing the loop order was omitted from automated search space testing since it was determined loops were already in ideal order and it would increase search space by a factor of 6 which would be prohibitively long to run. However, it was very beneficial to automate the testing of tiling since there are ten separate cases for that alone and it showed some promise for performance gains during manual testing but they were subtle and tedious to confirm the optimum tiling case.
+
+### Results for Array 128x128x128 Samples
+| Rank | Schedule Index | Scalar Replacement | Exchange | Tile Loop | Tile Size | Parallel Loops | Local Value Numbering | Mean Time (s) |
+|-----:|---------------:|--------------------|----------|-----------|----------:|----------------|-----------------------|--------------:|
+| 1    | 21             | on                 | none     | i         | 64        | `i,j`          | lvn                   | 0.077458      |
+| 2    | 41             | on                 | none     | j         | 64        | `i,j,k`        | lvn                   | 0.078059      |
+| 3    | 20             | on                 | none     | i         | 64        | `i,j`          | none                  | 0.079593      |
+| 4    | 40             | on                 | none     | j         | 64        | `i,j,k`        | none                  | 0.080700      |
+| 5    | 29             | on                 | none     | j         | 16        | `i,j,k`        | lvn                   | 0.080710      |
+| 6    | 32             | on                 | none     | j         | 32        | `i,j`          | none                  | 0.081000      |
+| 7    | 2              | on                 | none     | none      | -         | `i,j`          | none                  | 0.082094      |
+| 8    | 8              | on                 | none     | i         | 16        | `i,j`          | none                  | 0.082197      |
+| 9    | 14             | on                 | none     | i         | 32        | `i,j`          | none                  | 0.082611      |
+| 10   | 25             | on                 | none     | j         | 16        | `i`            | lvn                   | 0.082685      |
+
+[Full Search Space](heat3d_images\heat3d_schedule_timings_N128.csv)
+
+It can be seen that the Scalar Replacement did have a positive impact on performance since all top ten combinations have it enabled. All top results had at least the outer i loop parallel and usually j as well, matching what was found in manual testing that parallel loops greatly boost performance on smaller arrays that can fit more easily into cache. Tiling of i or j also appears in top six results with the tile size of 64 being the winner. Though tiling and lvn are present in the best performing case their correlation with success appears less clear as some of the top ten do not have either and the execution time difference from the best to worst was a spread of up of 6.53%.
+
+### Results for Array 256x256x256 Samples
+
+| Rank | Schedule Index | Scalar Replacement | Exchange | Tile Loop | Tile Size | Parallel Loops | Local Value Numbering | Mean Time (s) |
+|-----:|---------------:|--------------------|----------|-----------|----------:|----------------|-----------------------|--------------:|
+| 1    | 20             | on                 | none     | i         | 64        | `i,j`          | none                  | 1.817753      |
+| 2    | 1              | on                 | none     | none      | -         | `i`            | lvn                   | 1.819166      |
+| 3    | 24             | on                 | none     | j         | 16        | `i`            | none                  | 1.819506      |
+| 4    | 11             | off                | none     | i         | 16        | `i,j,k`        | lvn                   | 1.820241      |
+| 5    | 41             | on                 | none     | j         | 64        | `i,j,k`        | lvn                   | 1.820474      |
+| 6    | 40             | on                 | none     | j         | 64        | `i,j,k`        | none                  | 1.820711      |
+| 7    | 37             | off                | none     | j         | 64        | `i`            | lvn                   | 1.821484      |
+| 8    | 31             | off                | none     | j         | 32        | `i`            | lvn                   | 1.821491      |
+| 9    | 34             | on                 | none     | j         | 32        | `i,j,k`        | none                  | 1.821576      |
+| 10   | 10             | on                 | none     | i         | 16        | `i,j,k`        | none                  | 1.821810      |
+
+[Full Search Space](heat3d_images\heat3d_schedule_timings_N256.csv)
+
+Here the impact of the memory bandwidth limited nature of the heat equation stencil operation on performance gains is made clear again. Now that the array is far to large to fit into the cache all ten combinations within a 0.22% difference in execution time.
+
+## Final Result Comparison
+Done on 128x128x128 Array
+
+| Implementation     | GFLOP/s | Abs Speedup | Time (s) | Correct |
+|-------------------:|--------:|------------:|---------:|--------:|
+| Best Manual        | 36.073  | 5917.58x    | 0.076    | Pass    |
+| Best @swiftpack    | 35.39   | 5806.2x     | 0.077458 | Pass    |
+| Best Library PyPDE | 0.725   | 118.95x     | 3.760    | Pass    |
+
+The result of swiftpack and manual optimizations final results were very close. This makes sense because all of the meaningful optimizations performed were available in swiftpack and by automatically searching the space it came to a similar result. The best available library was quite a bit slower but still much faster than the native python solution. This is justified since it does more complicated mathematical verification at the boundaries and error checking as it executes and it general purpose python interfacing implementation that can handle any PDE may be worth the performance trade off to the libraries users. For this reason writing custom stencil operations in numba and making the outer loops parallel is an option worth exploring for those most concerned with peformance over advanced math features.
