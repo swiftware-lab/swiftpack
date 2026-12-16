@@ -11,6 +11,7 @@ from swiftpack import (
     LoopExchange,
     LoopParallelism,
     LoopTiling,
+    ScalarReplacement,
 )
 
 
@@ -46,6 +47,7 @@ class CombinatorialScheduler(Scheduler):
         return [
             # 1. Local Value Numbering optimization pass
             (LocalValueNumbering, {"directive": "lvn"}),
+            (ScalarReplacement, {}),
             # 2. Reorder loops based on schedule parameter
             (LoopExchange, {"target_loops": ex_pair}),
             # 3. Tile/block target loop dimension
@@ -78,12 +80,13 @@ def test_combinatorial_matmul_schedules(schedule_idx, matmul_inputs):
     scheduler_instance = CombinatorialScheduler(schedule_idx)
 
     @swiftpack(scheduler=scheduler_instance, parallel=True,
-               fastmath=True)
+               fastmath=False)
     def matmul_test(A_in, B_in, C_out):
         n = A_in.shape[0]
         for i in range(n):
             for j in range(n):
                 for k in range(n):
+                    z = A_in[i, k]
                     C_out[i, j] += A_in[i, k] * B[k, j]
 
     C_test = np.zeros((N, N), dtype=np.float64)
