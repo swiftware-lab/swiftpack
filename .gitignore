@@ -224,3 +224,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# CSV/PNG output of the benchmark modes (md, search, breakdown, scale)
+results/
+
+# Assembly dumps from "python benchmarks/gemver_numba_bench.py <N> asm"
+asm/
+
+# Output of demos/roofline.py
+demos/roofline_output/
