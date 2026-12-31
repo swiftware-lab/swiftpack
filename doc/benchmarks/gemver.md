@@ -104,15 +104,13 @@ analysis written for this project (`smart/deps.py`, see Automation).
 
 Figure 2. Dependences between the stages. Blue: allows fusion. Red: prevents fusion by rows.
 
-- S1 to S2 (blue): S2 reads `A[j, i]`, which S1 has to update first. Only that one element is
-  needed, not the whole matrix. If both stages walk `A` in the same order, S2 can use each element right
-  after S1 writes it, so the two can share a pass.
+- S1 to S2 (blue): S2 reads `A[j, i]`, which S1 has to update first. Only that one element is needed, not the
+  whole matrix, so the two stages can share a pass if they walk `A` in the same order.
 - S3 to S4 (red): row `i` of S4 multiplies by every `x[j]`, and by rows `x` is complete only after
   the last row of S2. S4 therefore cannot join the other stages when `A` is walked by rows. This edge is
   the main obstacle of the kernel, and Baselines 19 and 20 are two ways around it.
-- Self-edges: S2 and S4 are sums over `j`: all iterations of `j` add into the same `x[i]` or
-  `w[i]`. A plain parallel loop over `j` would be a race, while a parallel loop over `i` is safe. S1
-  carries no dependence at all.
+- Self-edges: S2 and S4 are sums over `j`, so all iterations of `j` add into the same `x[i]` or `w[i]`. A plain
+  parallel loop over `j` would be a race, while a parallel loop over `i` is safe. S1 carries no dependence at all.
 
 The control flow is simple: four loop nests, one after the other, each with one basic block as its body
 ([gemver_cfg.png](gemver_images/gemver_cfg.png)).
@@ -205,18 +203,9 @@ were measured (`4096 search`, GFLOP/s):
 | `ji ij ji` | 0.57 | 0.55 | none |
 | other 4 orders | 0.77-1.33 | 0.80-1.39 | one or two |
 
-Only the order in which all three stages read along rows is fast. The stage times show why one bad stage
-is enough to ruin the run†:
-
-| Stage | Along rows | Down columns | Cost of the column walk |
-| :--- | :--- | :--- | :--- |
-| S1 | 8.2 ms | 126.5 ms | +118 ms |
-| S2 | 5.1 ms | 96.3 ms | +91 ms |
-| S4 | 11.4 ms | 91.8 ms | +80 ms |
-
-These costs simply add up. The best order takes 26 ms, so the worst one should take 26 + 118 + 91 + 80 =
-315 ms, and it was measured at 317 ms. The table also explains why `fastmath` does nothing for the slow
-orders: they wait for memory, not for additions.
+Only the order in which all three stages read along rows is fast. In the best order a call takes 26 ms, and
+every stage that walks down columns adds another 80 to 118 ms†. `fastmath` does nothing for the slow orders,
+because they wait for memory and not for additions.
 
 ### 3- compiler flags
 
@@ -225,17 +214,15 @@ orders: they wait for memory, not for additions.
 def gemver_opt_flags_3(...):                 # the loops of Baseline 2, order ij ji ij
 ```
 
-S4 computes `w[i]` as a long sum. Floating-point addition is not associative, because every addition
-rounds: `(1e16 + 1) - 1e16` gives 0, while `(1e16 - 1e16) + 1` gives 1. Without permission, LLVM has to add
-one term at a time and wait about 3 cycles for each result before it can start the next addition.
-`fastmath=True` gives that permission. LLVM then keeps several partial sums in AVX2 registers and combines
-multiplication and addition into one FMA instruction.
+S4 computes `w[i]` as a long sum. Floating-point addition rounds, so changing the order of the terms can
+change the result, and LLVM may not do it without permission. It has to add one term at a time and wait about
+3 cycles for each result. `fastmath=True` gives the permission. LLVM then keeps several partial sums in AVX2
+registers and combines multiplication and addition into one FMA instruction.
 
 The speed rises from 6.81 to 9.87 GFLOP/s at `N = 4096` (1.45x), and from 11.6 to 29.6 GFLOP/s at `N = 512`
-(2.6x), where `A` is in cache and arithmetic matters more. The gain at `N = 4096` may look surprising for a
-memory-bound kernel. The reason is that S4's chain was slower than memory: 16.8 million dependent additions x 3
-cycles at 4.5 GHz take about 11 ms (the table above shows 11.4 ms for S4), while one pass over `A` takes 3.3 ms.
-With `fastmath`, S4 takes 4.4 ms†. The result still matches NumPy within the same tolerance.
+(2.6x), where `A` is in cache and arithmetic matters more. Even at `N = 4096` there is a gain, because S4's
+chain of additions was slower than memory: it took 11.4 ms†, while one pass over `A` takes 3.3 ms. With
+`fastmath`, S4 takes 4.4 ms†. The result still matches NumPy within the same tolerance.
 
 The effect is visible in the generated code (`python benchmarks/gemver_automation.py 512 ir`, more in
 [gemver_ir_excerpt.txt](gemver_images/gemver_ir_excerpt.txt)). For S4's inner loop, the IR holds four vectors of
@@ -332,21 +319,18 @@ costs more than the library saves.
 Fusion is the central optimization of this report. The baselines so far made each pass faster. Fusion does
 more work each time `A` is loaded, so that fewer passes are needed.
 
-What can be fused? There are three possibilities (Figure 4):
+What can be fused? The dependences leave three possibilities (Figure 4):
 
-1. S1 with S2, by rows. S2 needs only the new value of `A[i, j]`, which S1 has just computed. Fusing
-   them removes S2's read of `A`: 4 passes become 3.
+1. S1 with S2, by rows. S2 uses each `A[i, j]` right after S1 writes it, so its own read of `A` disappears:
+   4 passes become 3 (Baselines 11, 12, 16 and 17).
 2. S3 with anything. S3 touches only vectors, so it never costs a pass.
-3. S4 with the rest. By rows this is impossible, because row `i` of S4 needs all of `x`, and `x` is
-   complete only after the last row. By columns it is possible: `x[j]` is complete at the bottom of
-   column `j`, and the share of S4 that belongs to column `j` needs only `x[j]`. This would give 2 passes.
+3. S4 with the rest, but only by columns. `x[j]` is complete at the bottom of column `j`, and the share of S4
+   that belongs to column `j` needs only `x[j]`. This would give 2 passes (Baselines 19 and 20).
 
 ![Fusion by rows and by columns](gemver_images/gemver_fusion_rows_columns.png)
 
 Figure 4. Walking `A` by rows, S4 has to wait for all of `x`. Walking it by columns, S4 can follow in the
 same pass.
-
-Baselines 11, 12, 16 and 17 use the first possibility, Baselines 19 and 20 the third.
 
 ```python
 @njit(fastmath=True)
@@ -363,12 +347,12 @@ def gemver_fused_11(alpha, beta, A, u1, v1, u2, v2, w, x, y, z):
     ...                                             # S3, then S4 as a row sum
 ```
 
-Seen from row `i`, S2 is `x[j] += beta * y[i] * A[i, j]`: one row of `A` adds a little to every `x[j]`.
-This is the exchanged S2 of Baseline 2, so the loop exchange is what makes the fusion possible. With S2 in
-its textbook order, the two stages would walk `A` in different directions.
+Seen from row `i`, S2 is `x[j] += beta * y[i] * A[i, j]`: one row of `A` adds a little to every `x[j]`. This
+is the exchanged S2 of Baseline 2. With S2 in its textbook order, the two stages would walk `A` in different
+directions, so the loop exchange is what makes the fusion possible.
 
-The fusion is legal, because S1 writes `A[i, j]` and S2 reads the same element later in the same iteration, so the
-dependence from S1 to S2 is kept. S2 never reads an element that S1 has not updated yet.
+The fusion is legal, because S2 reads `A[i, j]` later in the same iteration in which S1 writes it. S2 never
+reads an element that S1 has not updated yet.
 
 The speed rises from 9.87 to 12.38 GFLOP/s, or 1.25x. If time followed the passes exactly, the gain would be
 4/3 = 1.33x, so the fusion delivers 94% of the ideal. The stage times show where it comes from†
@@ -380,18 +364,17 @@ The speed rises from 9.87 to 12.38 GFLOP/s, or 1.25x. If time followed the passe
 | 11 fused | 8.81 ms (S1 + S2) | | 4.82 ms | 13.6 ms | 2 + 1 |
 | 17b fused, 4 rows per step | 7.13 ms (S1 + S2) | | 3.75 ms | 10.9 ms | 2 + 1 |
 
-S1 takes about twice as long as S2 or S4, because it reads and writes `A`. Time follows the passes. After
-the fusion, S1 and S2 together cost about as much as S1 alone did before: S2 has become almost free.
+S1 takes about twice as long as S2 or S4, because it reads and writes `A`. After the fusion, S1 and S2
+together cost about as much as S1 alone did before, so S2 has become almost free.
 
 Is it optimal? For a walk by rows, 3 passes is the minimum. The passes are not at full speed yet, though:
 Baseline 11 uses 74% of the bandwidth, which leaves room for the micro-kernel of Baseline 17.
 
 ### 12- fusion + parallel
 
-Baseline 4 failed because the parallel version had to give up the fast loop order. The fused loop has the
-same race, since every row adds into all of `x`. This time the race is removed instead of avoided. Each
-thread adds into its own private copy of `x`, and the copies are summed at the end (privatization, or an
-array reduction):
+The fused loop has the same race as Baseline 4, since every row adds into all of `x`. This time the race is
+removed instead of avoided. Each thread adds into its own private copy of `x`, and the copies are summed at
+the end (privatization, or an array reduction):
 
 ```python
 partial = np.zeros((num_chunks, n))
@@ -413,11 +396,11 @@ for j in prange(n):                          # sum the private copies, then S3
 This is legal. The rows of `A` are independent, and the additions into `x[j]` may be done in any grouping
 under `fastmath`. The private copies cost 24 x 32 KB, which is negligible next to `A`.
 
-With 24 threads it reaches 17.75 GFLOP/s, 1.43x serial Baseline 11. It is the fastest version that keeps `A`
-stored by rows. Twelve cores give only 1.43x because the loop was already limited by memory, and more threads
-can even hurt (Figure 5). The best result is at 6 to 8 threads: 18.8 and 18.5 GFLOP/s (medians of three runs†).
-A single sweep on December 21 even reached 22.5 with 8 threads. Beyond about 10 threads the cores compete for
-the two memory channels. The measured bandwidth falls from 38.6 GB/s with 2 threads to 26.6 GB/s with 24.
+With 24 threads it reaches 17.75 GFLOP/s, the fastest version that keeps `A` stored by rows. That is only
+1.43x serial Baseline 11, because the loop was already limited by memory. More threads can even hurt (Figure
+5). The best result is at 6 to 8 threads, 18.8 and 18.5 GFLOP/s (medians of three runs†). Beyond about 10
+threads the cores compete for the two memory channels, and the measured bandwidth falls from 38.6 GB/s with 2
+threads to 26.6 GB/s with 24.
 
 ![Thread sweep](gemver_images/gemver_threads_4096.png)
 
@@ -429,11 +412,9 @@ why it is not.
 
 ### 16- hoisting check
 
-Baseline 11 keeps `u1[i]`, `u2[i]` and `beta * y[i]` in local variables. This baseline moves them back into
-the inner loop, to find out whether the hand-written hoisting matters. It does not: 12.51 against 12.38
-GFLOP/s. LLVM sees that the values do not change inside the loop and moves them out itself (loop-invariant
-code motion). For Part 2 this means that a transformation does not have to clean up its output. What LLVM
-never did, in any version of this report, is exchange or fuse the loops.
+Moving `u1[i]`, `u2[i]` and `beta * y[i]` back into the inner loop changes nothing: 12.51 against 12.38
+GFLOP/s. LLVM hoists them by itself (loop-invariant code motion), so a transformation in Part 2 does not have
+to clean up its output. What LLVM never did, in any version of this report, is exchange or fuse the loops.
 
 ### 17- micro-kernel on fused code (unroll-and-jam)
 
@@ -458,15 +439,14 @@ each pass has less to do per element. LLVM unrolls the inner loop by itself, but
 Four rows were chosen by measurement: 8 rows need more registers and more memory streams and were slower
 (13.7 against 16.4 GFLOP/s).
 
-At `N = 4096`, Baseline 17 improves on Baseline 11 only from 12.38 to 13.28 GFLOP/s. At `N = 512`
-it was slower, 18.4 against 34.2 GFLOP/s. A version that does less work and runs at half the speed needed
-an explanation.
+At `N = 4096`, Baseline 17 improves on Baseline 11 only from 12.38 to 13.28 GFLOP/s. At `N = 512` it was even
+slower, 18.4 against 34.2 GFLOP/s, although it does less work.
 
 #### 17b: telling the compiler less made it faster
 
-The four rows are written in the same iteration. Before LLVM can use SIMD, it has to be sure that they do
-not overlap in memory. It adds a check at run time: if the rows overlap, run a scalar loop, otherwise run
-the SIMD loop. The only difference between 17 and 17b is where the row loop starts:
+Before LLVM can use SIMD, it has to be sure that the four rows do not overlap in memory. It adds a check at
+run time: if the rows overlap, run a scalar loop, otherwise run the SIMD loop. The only difference between 17
+and 17b is where the row loop starts:
 
 ```python
 _fused_rows_4(beta, A, u1, v1, u2, v2, y, x, 0, n)           # 17:  the constant 0
@@ -475,27 +455,18 @@ _fused_rows_4(beta, A, u1, v1, u2, v2, y, x, row_start, n)   # 17b: an argument,
 
 When LLVM knows that the start is 0, it moves the check out of the row loop and does it once for all rows
 together. But "row `i`, for all `i`" and "row `i + 1`, for all `i`" are almost the same memory, so the check
-reports an overlap and the scalar loop runs every time. When the start is an argument, the check stays
-inside the row loop, compares only the four current rows, and passes.
+reports an overlap and the scalar loop runs every time. When the start is an argument, the check stays inside
+the row loop, compares only the four current rows, and passes.
 
 ![The overlap check in 17 and 17b](gemver_images/gemver_17b_alias_check.png)
 
 Figure 6. The same check gives a different answer depending on where LLVM places it.
 
-To confirm this, S1 + S2 were timed alone at `N = 512`†:
+Timing S1 + S2 alone at `N = 512` confirms this†: 124 µs for 17, 41 µs for 17b, and 37 µs for 17 with LLVM's
+`-hoist-runtime-checks=false`. Turning off that one optimization repairs Baseline 17 without touching its
+code, so the hoisted check is the cause.
 
-| Version | Time |
-| :--- | :--- |
-| start row is the constant 0 (17) | 124 µs |
-| start row is an argument (17b) | 41 µs |
-| constant 0, with LLVM's `-hoist-runtime-checks=false` | 37 µs |
-
-Turning off that one LLVM optimization repairs Baseline 17 without touching its code, so the hoisted check
-is the cause. The flag itself is not a solution, because it is an internal option of the whole compiler.
-
-17b is the fastest serial version with `A` stored by rows: 16.41 GFLOP/s at `N = 4096`, and
-42.4 at `N = 512`. The lesson is that more compile-time knowledge is not always better. A known constant
-enabled an optimization that backfired.
+17b is the fastest serial version with `A` stored by rows: 16.41 GFLOP/s at `N = 4096`, and 42.4 at `N = 512`.
 
 Is it optimal? For 3 passes, yes: it uses 97% of the measured memory bandwidth. Threads do not improve
 it (14.73 GFLOP/s with 24 threads), probably because 24 threads with 4 rows each open too many memory
@@ -518,19 +489,17 @@ It reaches 7.11 GFLOP/s, below Baseline 3, and more BLAS threads do not help. Ea
 but separate calls cannot share a pass, so this is a 4-pass version by construction. Baseline 17b is 2.3x
 faster. This is exactly the argument for a fused BLAS 2.5 routine [1].
 
-Is the speed only a matter of leaving Python? No. The original PolyBench/C code, timed in the same run as
-the Numba versions, reaches 1.27 GFLOP/s with clang and 1.41 with gcc (`-O3 -march=native`), the same as Numba
-on the same loops (1.45). With `-ffast-math` and `restrict`, gcc reaches 3.66. MSVC does best with 4.35,
-because it is the only compiler that exchanges the loops of S2 on its own. None of them fuses the stages, and
-Baseline 17b (15.00 in that run) is 3.4x faster than the best C build. The speed comes from the loop
-transformations, not from the language.
+Is the speed only a matter of leaving Python? No. In one run with the Numba versions, the original PolyBench/C
+code reaches 1.41 GFLOP/s with gcc (`-O3 -march=native`), the same as Numba on the same loops (1.45). The best
+C build reaches 4.35, with MSVC, the only compiler that exchanges the loops of S2 on its own. No compiler
+fuses the stages, and Baseline 17b (15.00 in that run) is 3.4x faster.
 
 ### 19- full fusion by column panels (+ micro-kernel)
 
-This baseline goes after the third pass, with the idea on the right of Figure 4. Walking single columns
-of a row-major matrix would bring back the slow column walk of Baseline 1. The compromise is a panel of
-512 columns: inside a panel, each row piece is still contiguous. All four stages are completed on one
-panel before the next one starts. Howell et al. describe the same scheme for GEMVER [1].
+This baseline goes after the third pass, with the idea on the right of Figure 4. Walking single columns of a
+row-major matrix would bring back the slow column walk of Baseline 1. The compromise is a panel of 512
+columns, in which each row piece is still contiguous. All four stages are completed on one panel before the
+next one starts. Howell et al. describe the same scheme for GEMVER [1].
 
 ```python
 for jb in range(0, n, pw):                   # one panel of pw columns at a time
@@ -548,34 +517,31 @@ for jb in range(0, n, pw):                   # one panel of pw columns at a time
 
 The code is simplified. The measured version, `19_fused_panel_mk`, also handles 4 rows per step, as in Baseline 17.
 
-S4 now runs on a panel before S1 to S3 have finished the rest of the matrix. That is allowed
-because this part of S4 reads only the columns of `A` and the entries of `x` that belong to the panel, and
-both are final. The terms of `w[i]` are added panel by panel, still in increasing `j`.
+This is legal, because the part of S4 that runs on a panel reads only columns of `A` and entries of `x` that
+are already final. The expected gain is large. `A` crosses the memory bus twice instead of three times, so the
+limit rises from 16.8 to 25.3 GFLOP/s. A panel takes 16.8 MB, half of one L3 cache, so sweep 2 should not need
+DRAM at all.
 
-The expected gain is large. `A` crosses the memory bus twice instead of three times, so the limit rises from
-16.8 to 25.3 GFLOP/s. A panel takes 4096 x 512 x 8 bytes = 16.8 MB, which is half of one L3 cache, so
-sweep 2 should not need DRAM at all.
-
-The result is 11.17 GFLOP/s, far below 17b (16.41). In time, the ideal is 6.6 ms and the measurement is 15.0 ms.
-The panel width was then varied to find out why ([chart](../gemver_search_heatmap_4096.png)):
+The result is only 11.17 GFLOP/s, far below 17b (16.41). Varying the panel width shows why
+([chart](../gemver_search_heatmap_4096.png)):
 
 | Panel width (columns) | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 = no panels |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | GFLOP/s | 7.3 | 10.0 | 10.4 | 10.5 | 11.3 | 13.0 | 15.9 | 16.4 |
 
-Wider panels are faster, and the best "panel" is the whole matrix, which is Baseline 17b again. So the fusion
-works, but it costs more than it saves. First, a panel cuts every row into pieces of 4 KB, and the prefetcher
-has to start again on each piece: sweep 1 takes 11.0 ms on the pieces and 9.3 ms on full rows†. Second, reading
-16.8 MB from L3 is not free, and part of the panel has probably been evicted by then.
+Wider panels are faster, and the best "panel" is the whole matrix, which is Baseline 17b again. A panel cuts
+every row into pieces of 4 KB, and the prefetcher has to start again on each piece: sweep 1 takes 11.0 ms on
+the pieces and 9.3 ms on full rows†. Reading 16.8 MB back from L3 is not free either, and part of the panel
+has probably been evicted by then.
 
-Is it optimal? No. It has the right number of passes, but each pass is slow. The obstacle is not the
-idea but the way `A` is stored: the algorithm wants columns, and the matrix is laid out in rows.
+Is it optimal? No. It has the right number of passes, but each pass is slow, because the algorithm wants
+columns and the matrix is stored in rows.
 
 ### Beyond the compiler: changing the data layout (20)
 
 Baseline 2 fixed a mismatch between the loop and the data by changing the loop. Baseline 20 fixes the
-remaining mismatch the other way around: it changes the data. If `A` is stored by columns (Fortran order,
-the layout that LAPACK uses), a single column is one contiguous block of 32 KB, and panels are not needed:
+remaining one by changing the data. If `A` is stored by columns (Fortran order, the layout that LAPACK uses),
+a single column is one contiguous block of 32 KB, and panels are not needed:
 
 ```python
 for j in range(n):                                   # one column at a time
@@ -599,12 +565,10 @@ from L2 instead of 16.8 MB from L3. The simple version above reaches 17.58 GFLOP
 (`20_colmajor_mk`, and the run-time start index learned from 17b) it reaches 22.36 GFLOP/s, or 7.5 ms, 1.36x
 faster than 17b.
 
-This is one core, and it beats Baseline 12 with 24 threads. (Baseline 12's best run with 8 threads, 22.5, is
-level with it, but only because part of `A` was still in L3, see "Above the roof".) The explanation is again the
-traffic. Three passes move 403 MB, and even at the theoretical 51.2 GB/s of the memory this takes 7.9 ms. Two
-passes move 268 MB. Adding cores cannot create bandwidth, but moving fewer bytes makes better use of it. For the
-same reason two threads are enough to get the best result, 22.1 GFLOP/s against 19.8 with one†, and more threads
-make it slower again (Figure 5).
+This is one core, and it beats Baseline 12 with 24 threads, because two passes move 268 MB where three move
+403 MB. Adding cores cannot create bandwidth, so more threads do not help Baseline 20 much either (Figure 5).
+(Baseline 12's best single run, 22.5 with 8 threads, is level with it, but only because part of `A` was still
+in L3, see "Above the roof".)
 
 There is a catch. The time above assumes that `A` is already stored by columns. If it is not, it has to be
 converted first†:
@@ -614,9 +578,9 @@ converted first†:
 | `np.asfortranarray` | 102 ms | 36 |
 | tiled, parallel transpose | 35.5 ms | 12 |
 
-For a single call the conversion is a clear loss. For an algorithm that calls GEMVER repeatedly on the
-same matrix, such as the bidiagonalization it was designed for, or for code that already uses the LAPACK
-layout, it is a clear gain.
+For a single call the conversion is a clear loss. For an algorithm that calls GEMVER repeatedly on the same
+matrix, such as the bidiagonalization it was designed for, or for code that already uses the LAPACK layout, it
+is a clear gain.
 
 Baseline 20 is reported separately for this reason. `A` belongs to the caller, and a compiler that sees only
 this function cannot change how it is stored. The layout is therefore not part of the search space, the
@@ -626,15 +590,8 @@ Is it optimal? Nearly. Two passes are the minimum, and it uses 89% of the measur
 
 ### Summary
 
-The progression can be summarized as:
-
-1. compilation, which removes the interpreter (1),
-2. a loop order that reads `A` along rows in every stage (2), the largest single gain,
-3. `fastmath`, which allows SIMD in the sums (3),
-4. parallel loops and tiling, which do not help without spare bandwidth or reuse (4-9, 15),
-5. fusion of S1 and S2, from 4 passes to 3 (11), and threads with a private `x` (12),
-6. a micro-kernel that brings the 3 passes to full speed (17b), and
-7. fusion of all stages, from 3 passes to 2, which pays off only with a different data layout (19, 20).
+The table at the beginning of the report shows the main steps. Figure 8 and the table below show every
+baseline.
 
 ![All baselines at N = 4096](../gemver_numba_bench_4096.png)
 
@@ -701,28 +658,11 @@ table above, which is why its percentages are a little higher.
 
 #### Above the roof
 
-Baseline 12 is drawn at 110% of its roof. DRAM delivers at most 51.2 GB/s, so three passes from DRAM cannot
-exceed 21.3 GFLOP/s, and a more realistic estimate is much lower. With 8 threads, the machine reads and
-writes at 30.7 GB/s and only reads at 44.6 GB/s (measured on arrays of 1 GB, far larger than any cache†):
-
-```
-S1 + S2: 2 x 134.2 MB / 30.7 GB/s = 8.7 ms
-S4:          134.2 MB / 44.6 GB/s = 3.0 ms
-total:       11.7 ms -> 14.3 GFLOP/s expected, 17.9 measured
-```
-
-The difference comes from the L3 cache. `A` takes 134 MB and the two L3 caches hold 64 MB, so almost half
-of `A` can still be there when the next pass starts. Those bytes do not come from DRAM, although the model
-counts them. Two experiments support this†. When the L3 is flushed before every pass, Baseline 12 drops from
-17.9 to 12.0 GFLOP/s. And the advantage over the flushed version disappears as the matrix grows:
-
-| `N` | 3072 | 4096 | 6144 | 8192 |
-| :--- | :--- | :--- | :--- | :--- |
-| Part of `A` that fits in L3 | 85% | 48% | 21% | 12% |
-| Gain from leaving the L3 warm | +184% | +49% | +14% | +8% |
-
-So Baseline 12 does not beat the memory system. The 3-pass model overestimates how much of its traffic
-reaches DRAM.
+Baseline 12 is drawn at 110% of its roof, but it does not beat the memory system. The 3-pass model counts
+every pass as DRAM traffic. `A` takes 134 MB and the two L3 caches hold 64 MB, so almost half of `A` can still
+be there when the next pass starts, and those bytes do not come from DRAM. Two experiments support this†. When
+the L3 is flushed before every pass, Baseline 12 drops from 17.9 to 12.0 GFLOP/s. And the gain from a warm L3
+shrinks as the matrix grows, from 49% at `N = 4096` to 8% at `N = 8192`.
 
 ### Scalability
 
@@ -732,12 +672,11 @@ reaches DRAM.
 
 Figure 10. Speed by matrix size, with the caches that can hold `A`.
 
-There are two regimes. While `A` fits in cache, one core runs `20_colmajor_mk` at 35-40 GFLOP/s and 17b at 27-46.
-Threads pay off here, because each core brings its own cache bandwidth: `20_colmajor_par` reaches 136-248 GFLOP/s
-between `N = 1024` and `N = 2048`. Only the smallest sizes are an exception, because starting the threads takes
-longer than the work. From `N = 3072` on, `A` comes from DRAM, which all cores share, and the advantage of the
-threads disappears. There, `20_colmajor_mk` is the fastest serial version, 1.2 to 1.4 times faster than 17b, and
-from `N = 4096` on it is the fastest of all. The ranking at `N = 4096` is therefore not an accident of one size.
+While `A` fits in cache, threads pay off, because each core brings its own cache bandwidth: `20_colmajor_par`
+reaches 136-248 GFLOP/s between `N = 1024` and `N = 2048`. Only at the smallest sizes does starting the
+threads take longer than the work. From `N = 3072` on, `A` comes from DRAM, which all cores share, and that
+advantage disappears. There, `20_colmajor_mk` is 1.2 to 1.4 times faster than 17b, and from `N = 4096` on it
+is the fastest version of all. The ranking at `N = 4096` is therefore not an accident of one size.
 
 ### Is it optimal?
 
@@ -766,26 +705,19 @@ fusion and the micro-kernel:
 | Rows per step | 1, 2, 4, 8 | 4 | `LoopUnrolling`, but without the jam |
 | Fusion | none, S1+S2, all four | 3 | none: written for this report |
 
-This gives 8 x 2 x 3 x 8 x 8 x 4 x 3 = 36,864 points. Most of them would compute wrong results. The
-dependences of Figure 2 rule them out before anything is compiled, which is safer than testing, because a
-race can pass a test by luck:
+This gives 8 x 2 x 3 x 8 x 8 x 4 x 3 = 36,864 points, of which only 10,752 (29%) are legal. The dependences of
+Figure 2 rule out the others before anything is compiled, which is safer than testing, because a race can pass
+a test by luck. The largest illegal group (33% of all points) fuses S1 and S2 while they walk `A` in different
+orders. The rest are parallel loops that carry a sum (25%) and column panels without the order `ij ji ij`
+(13%).
 
-| Points | Count | Share |
-| :--- | :--- | :--- |
-| Illegal: fusion while S1 and S2 walk `A` in different orders | 12,288 | 33% |
-| Illegal: parallel inner loop that is a single sum | 5,120 | 14% |
-| Illegal: column panels without the order `ij ji ij` | 4,608 | 13% |
-| Illegal: parallel outer loop in S2 or S4 with order `ji` (race) | 4,096 | 11% |
-| Legal | 10,752 | 29% |
-
-Many legal points produce the same code. For example, a serial program ignores the number of threads. Only 700
-different programs remain, few enough to time all of them (`4096 random --budget 1000`,
-[chart](../gemver_random_search_4096.png)). The best program is the loop of Baseline 12 with 8 threads (22.6
-GFLOP/s), and the best serial program is the loop of 17b.
-The search did not find anything better than the hand-written versions. It also shows that good programs are
-rare: no other program came within 5% of the best. A random search that may time 50 programs typically reaches
-80% of the best, and one with 200 programs 93%. An automatic tool therefore needs either a budget for searching
-or a scheduler that understands the code. The rest of this part builds the second.
+Many legal points produce the same code. Only 700 different programs remain, few enough to time all of them
+(`4096 random --budget 1000`, [chart](../gemver_random_search_4096.png)). The best is the loop of Baseline 12
+with 8 threads (22.6 GFLOP/s), and the best serial one is the loop of 17b, so the search found nothing better
+than the hand-written versions. Good programs are rare: no other program came within 5% of the best, and a
+random search that may time 50 programs typically reaches 80% of the best (93% with 200). An automatic tool
+therefore needs either a budget for searching or a scheduler that understands the code. The rest of this part
+builds the second.
 
 ### The provided transformations on GEMVER
 
@@ -940,28 +872,22 @@ smart`):
 | the same rules without fusion: S1 and S4 parallel | 4 | 10.6 | 14.2 |
 | Baseline 11, written by hand | 3 | 12.5 | 35.8 |
 
-The `prange` is legal and the result is correct, but the plan is faster without it. Timed stage by stage, the
-parallel S4 saves 0.9 ms, while the serial S1 + S2 of the next call becomes 3.9 ms slower. The likely reason is that
-the threads of S4 leave their rows of `A` in the caches of their own cores, and the serial loop then has to collect
-every line from there. Baseline 12 does not have this problem, because all of its stages split the rows in the same
-way.
+The `prange` is legal, but the plan is faster without it. The parallel S4 saves 0.9 ms, while the serial S1 +
+S2 of the next call becomes 3.9 ms slower, probably because it has to collect its rows of `A` from the caches
+of the cores that ran S4. This is a limitation of rule 3, which looks at one nest at a time and asks only
+whether a `prange` is legal. It should also ask whether the other nests that use the same matrix split its
+rows in the same way, as all stages of Baseline 12 do. For GEMVER the improved rule would leave S4 serial,
+which is the second row of the table.
 
-This is a limitation of rule 3. The rule looks at one nest at a time and asks only whether a `prange` is legal. It
-should also ask whether the other nests that use the same matrix split its rows in the same way. For GEMVER the
-improved rule would leave S4 serial, which is the second row of the table. 
-
-The third row shows a second limitation: the scheduler decides before `N` is known. When `A` comes from DRAM, the
-extra pass of the unfused plan cancels the gain of its second parallel stage. When `A` fits in cache, the unfused
-plan is 1.6 times faster than the plan of the SmartScheduler.
+The third row shows a second limitation: the scheduler decides before `N` is known. When `A` fits in cache,
+the unfused plan is 1.6 times faster than the plan of the SmartScheduler.
 
 ## Conclusion
 
-GEMVER performs only 0.31 floating-point operations per byte of matrix data, so its speed is decided by how
-often `A` crosses the memory bus. That model explains the whole progression. Loop exchange gave the largest
-single gain because it made every pass read memory in order. Parallel loops and tiling, which work well for
-matrix multiplication, did not help, because GEMVER has neither spare bandwidth nor reuse inside a stage.
-Fusion raised the limit itself. Together, the changes reduced one call from 24 seconds in Python to 10.2 ms on
-one core, 2.3 times faster than BLAS, and to 7.5 ms with a different data layout.
+GEMVER is memory-bound, so its speed is decided by how often `A` crosses the memory bus. Loop exchange made
+every pass read memory in order, and fusion removed a pass. Together, the changes reduced one call from 24
+seconds in Python to 10.2 ms on one core, 2.3 times faster than BLAS, and to 7.5 ms with a different data
+layout.
 
 Three lessons go beyond this kernel:
 
@@ -973,31 +899,25 @@ Three lessons go beyond this kernel:
   A scheduler has to look at the code. Five simple rules were enough to find the main fusion automatically, and the
   one rule that considered only legality is the one that cost performance.
 
-Three extensions would help most. The first is the improved rule 3, which decides about threads for all nests that
-share a matrix together. The second is a privatization pass, which would turn the plan into Baseline 12. The third
-is a scheduler that takes `N` and the cache sizes into account. Real tiling, with an exchange that also swaps the
-loop ranges, would matter for other kernels.
+Three extensions would help most: the improved rule 3, which decides about threads for all nests that share a
+matrix together; a privatization pass, which would turn the plan into Baseline 12; and a scheduler that takes
+`N` and the cache sizes into account. Real tiling, with an exchange that also swaps the loop ranges, would
+matter for other kernels.
 
 ## How to reproduce
 
 ```bash
 python benchmarks/gemver_numba_bench.py 4096 md          # main table (also 512 md)
-python benchmarks/gemver_numba_bench.py 4096 search      # all 8 loop orders
-python benchmarks/gemver_numba_bench.py 4096 breakdown   # time per stage
-python benchmarks/gemver_numba_bench.py 4096 threads     # thread sweep
 python benchmarks/gemver_numba_bench.py scale            # N = 256 ... 8192
-python benchmarks/gemver_numba_bench.py 4096 polybench_c md
-python benchmarks/gemver_numba_bench.py 4096 random --budget 1000
 python demos/run_roofline.py benchmarks/gemver_numba_bench.py --n 4096 --all --remeasure --l3-mb 32
-python benchmarks/gemver_automation.py graphs            # dependence graphs and CFG
-python benchmarks/gemver_automation.py 512 ir            # LLVM IR and assembly
-python benchmarks/gemver_automation.py 4096 passes       # each provided pass
 python benchmarks/gemver_automation.py 4096 search       # all 252 schedules of the provided passes
 python benchmarks/gemver_automation.py 4096 smart        # SmartScheduler and ablations (also 512 smart)
-python benchmarks/gemver_automation.py 512 matmul        # SmartScheduler on matmul
 python benchmarks/gemver_automation.py 4096 eval         # final comparison (after md and search)
 pytest -q test/test_smart_*.py
 ```
+
+Other modes: `search`, `breakdown`, `threads`, `polybench_c md` and `random --budget 1000` in
+`gemver_numba_bench.py`, and `graphs`, `passes`, `512 ir` and `512 matmul` in `gemver_automation.py`.
 
 ## References
 
