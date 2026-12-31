@@ -14,6 +14,7 @@
 ## Benchmark:
   - [Matrix multiplication](benchmarks/matmul.md)
   - [Cholesky decomposition](benchmarks/cholesky.md)
+  - [GEMVER (matrix-vector products and rank updates)](benchmarks/gemver.md)
 
 
 
