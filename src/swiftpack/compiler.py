@@ -3,9 +3,9 @@ import inspect
 import textwrap
 from typing import Any, Dict, List, Tuple, Type
 import numpy as np
-from numba import njit, prange
+from numba import njit, prange, set_parallel_chunksize
 
-from swiftpack.scheduler import Scheduler, AutoTileAndParallelizeScheduler
+from swiftpack.scheduler import Scheduler, AutoTileAndParallelizeScheduler, StaticScheduler
 
 
 
@@ -27,20 +27,24 @@ class TransformationPipeline:
         for step_idx, (trans_cls, kwargs) in enumerate(plan):
             transformation = trans_cls()
             trans_name = trans_cls.__name__
+            shown = dict(kwargs)
+            # Passes that take a `verbose` argument follow the pipeline's setting
+            if "verbose" in inspect.signature(transformation.check_legality).parameters:
+                kwargs = {**kwargs, "verbose": verbose}
 
             # --- Legality Check Pass ---
             is_legal = transformation.check_legality(curr_ast, **kwargs)
 
             if not is_legal:
                 if verbose:
-                    print(f"[Pipeline] Step {step_idx + 1}: {trans_name}({kwargs}) -> ILLEGAL. Skipping.")
+                    print(f"[Pipeline] Step {step_idx + 1}: {trans_name}({shown}) -> ILLEGAL. Skipping.")
                 continue
 
             # --- Transformation Application Pass ---
             curr_ast = transformation.apply(curr_ast, **kwargs)
 
             if verbose:
-                print(f"[Pipeline] Step {step_idx + 1}: {trans_name}({kwargs}) -> APPLIED successfully.")
+                print(f"[Pipeline] Step {step_idx + 1}: {trans_name}({shown}) -> APPLIED successfully.")
 
         return curr_ast
 
@@ -52,10 +56,11 @@ class TransformationPipeline:
 class SwiftPackCompiler:
     """Orchestrates source parsing, scheduling, AST rewriting, and Numba JIT execution."""
 
-    def __init__(self, scheduler: Scheduler, njit_kwargs: dict = None):
+    def __init__(self, scheduler: Scheduler, njit_kwargs: dict = None, verbose: bool = True):
         self.scheduler = scheduler
         self.pipeline = TransformationPipeline(scheduler)
         self.njit_kwargs = njit_kwargs or {"parallel": True, "fastmath": True}
+        self.verbose = verbose
 
     def __call__(self, fn):
         # 1. Obtain AST from function source
@@ -75,7 +80,7 @@ class SwiftPackCompiler:
         ]
 
         # 3. Execute legal AST transformations
-        transformed_ast = self.pipeline.execute(tree)
+        transformed_ast = self.pipeline.execute(tree, verbose=self.verbose)
 
         # 4. Guarantee top-level ast.Module type for compile()
         if not isinstance(transformed_ast, ast.Module):
@@ -97,20 +102,34 @@ class SwiftPackCompiler:
         local_scope = {}
         global_scope = fn.__globals__.copy()
         global_scope["prange"] = prange
+        # names that generated code may use (ParallelizeLoop chunksize, TileGemmOffload)
+        global_scope.setdefault("set_parallel_chunksize", set_parallel_chunksize)
+        global_scope.setdefault("np", np)
 
         exec(code_obj, global_scope, local_scope)
         transformed_fn = local_scope[fn.__name__]
 
-        # 7. Return Numba JIT handle
-        return njit(**self.njit_kwargs)(transformed_fn)
+        # 7. Return Numba JIT handle; the generated Python source stays readable on the result
+        jitted = njit(**self.njit_kwargs)(transformed_fn)
+        try:
+            jitted.swiftpack_source = ast.unparse(transformed_ast)
+        except AttributeError:
+            pass
+        return jitted
 
 
-def swiftpack(fn=None, *, scheduler: Scheduler = None, **njit_kwargs):
-    """Decorator interface taking a custom Scheduler strategy."""
+def swiftpack(fn=None, *, scheduler: Scheduler = None, verbose: bool = True, **njit_kwargs):
+    """Decorator interface taking a custom Scheduler strategy.
+
+    `scheduler` may be a Scheduler or, as the docs describe, a plain list of
+    (TransformationClass, kwargs) steps. verbose=False silences the pipeline log.
+    """
     if scheduler is None:
         scheduler = AutoTileAndParallelizeScheduler()
+    elif isinstance(scheduler, (list, tuple)):
+        scheduler = StaticScheduler(scheduler)
 
-    compiler = SwiftPackCompiler(scheduler, njit_kwargs)
+    compiler = SwiftPackCompiler(scheduler, njit_kwargs, verbose=verbose)
 
     if fn is None:
         return compiler

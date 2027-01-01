@@ -20,6 +20,16 @@ class Scheduler:
 # Concrete Schedulers
 # ===========================================================================
 
+class StaticScheduler(Scheduler):
+    """A fixed plan: the list of (TransformationClass, kwargs) steps it was built with."""
+
+    def __init__(self, steps):
+        self.steps = [(cls, dict(kwargs)) for cls, kwargs in steps]
+
+    def schedule(self, tree: ast.AST) -> List[Tuple[Type[Transformation], Dict[str, Any]]]:
+        return [(cls, dict(kwargs)) for cls, kwargs in self.steps]
+
+
 class AutoTileAndParallelizeScheduler(Scheduler):
     """Custom schedule generator for standard Matrix Multiplication kernels."""
 
