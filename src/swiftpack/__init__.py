@@ -1,5 +1,12 @@
-from swiftpack.scheduler import Scheduler, AutoTileAndParallelizeScheduler
+from swiftpack.scheduler import Scheduler, AutoTileAndParallelizeScheduler, StaticScheduler
 from swiftpack.compiler import swiftpack, SwiftPackCompiler
+from swiftpack.loop_interchange import LoopInterchange
+from swiftpack.loop_fission import LoopDistribution, LoopFusion
+from swiftpack.scalar_replacement import ScalarReplacement
+from swiftpack.loop_collapse import LoopCollapse
+from swiftpack.parallelize import ParallelizeLoop
+from swiftpack.register_blocking import RegisterBlocking
+from swiftpack.gemm_offload import TileGemmOffload
 from swiftpack.lvn import LocalAnalysis, LocalValueNumbering
 from swiftpack.cfg import ASTToCFGBuilder, ast_to_cfg_dict
 from swiftpack.cfg import render_cfg_from_dict
@@ -28,5 +35,14 @@ __all__ = [
     "LoopExchange",
     "LoopTiling",
     "LoopParallelism",
-    "LoopUnrolling"
+    "LoopUnrolling",
+    "StaticScheduler",
+    "LoopInterchange",
+    "LoopDistribution",
+    "LoopFusion",
+    "ScalarReplacement",
+    "LoopCollapse",
+    "ParallelizeLoop",
+    "RegisterBlocking",
+    "TileGemmOffload",
 ]
